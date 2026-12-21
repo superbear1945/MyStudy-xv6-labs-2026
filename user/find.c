@@ -1,11 +1,15 @@
 #include "kernel/types.h"
 #include "kernel/stat.h"
-#include "user/user.h"
 #include "kernel/fs.h"
 #include "kernel/fcntl.h"
+#include "kernel/param.h"
+#include "user/user.h"
 
-// debug，记录find函数调用次数
-//static int findCount = 0;
+// 记录当前是否有-exec指令
+static int execFlag = 0;
+// 记录-exec后的指令和数量，后续给exec()这个systemcall用
+static char *execArgv[MAXARG];
+static int execArgc = 0;
 
 // 将路径的最后一个目录单独挑出来
 // 比如/root/a/b输入后返回b
@@ -31,10 +35,35 @@ void find(char *path, char *target)
   // 用来拼路径
   char buf[512];
   
-  // 将匹配到的完整路径打印
+  // 匹配到完整路径
   if(strcmp(name, target) == 0)
   {
-    printf("%s\n", path);
+    if(execFlag == 0)
+    {
+      printf("%s\n", path);
+    }
+    else 
+    {
+      // 把path拼在exec要执行的参数后面，每次匹配到都改同一个位置
+      execArgv[execArgc] = path;
+      execArgv[execArgc + 1] = 0;
+      int pid = fork();
+      if(pid > 0) //父进程
+      {
+        wait(0);
+      }
+      else if(pid == 0) //子进程
+      {
+        exec(execArgv[0], execArgv);
+        fprintf(2, "find: exec command %s failed\n", execArgv[0]);
+        exit(1);
+      }
+      else
+      {
+        fprintf(2, "find: fork failed\n");
+        return;
+      }
+    }
   }
 
   int fd = open(path, O_RDONLY);
@@ -59,9 +88,6 @@ void find(char *path, char *target)
     case T_FILE:
       break;
     case T_DIR:
-      //准备在buf内拼接路径，用来递归
-      strcpy(buf, path);
-
       // 检查目录路径长度，避免buf越界
       // 第一个+1是路径中间的'/', 第二个+1是末尾的'\0',剩下的是纯字符串
       if((strlen(path) + 1 + DIRSIZ + 1) > sizeof(buf))
@@ -69,6 +95,10 @@ void find(char *path, char *target)
         fprintf(2, "find: path too long\n");
         break;
       }
+
+      //buf内拼接路径，用来递归
+      strcpy(buf, path);
+
 
       char *p = buf + strlen(path);
       *p++ = '/'; //分隔目录，实现./a/b/c这样的目录结构
@@ -83,15 +113,15 @@ void find(char *path, char *target)
 
         if(de.inum == 0)
           continue;
-
-        // 去掉多余的.和..目录
-        if(strcmp(de.name, ".") == 0 || strcmp(de.name, "..") == 0)
-          continue;
         
         // 连接路径，现在buf里面的就是 `oldPath/newDir` 这样的路径
         memmove(p, de.name, DIRSIZ);
         p[DIRSIZ] = '\0';
         
+        // 去掉多余的.和..目录
+        if(strcmp(de.name, ".") == 0 || strcmp(de.name, "..") == 0)
+          continue;
+
         //debug
         /*
         printf("第%d次调用find\n", ++findCount);
@@ -115,13 +145,41 @@ void find(char *path, char *target)
 
 int main(int argc, char *argv[])
 {
-  if (argc != 3) {
-    fprintf(2, "find: invalid argument. useage: find [path] target\n");
+  if (argc < 3) {
+    fprintf(2, "find: invalid argument. usage: find [path] target [-exec] [file]\n");
     exit(1);
   }
 
-  find(argv[1], argv[2]);
-  exit(0);
+  if(argc == 3)
+  {
+    find(argv[1], argv[2]);
+    exit(0);
+  }
+
+  if(argc >= 5 && strcmp(argv[3], "-exec") == 0)
+  {
+    // 进入有exec的模式
+    execFlag = 1;
+
+    // 填充execArgv数组, 同时用execArgc记录当前有几个指令
+    for(int i = 4; i < argc; i++)
+    {
+      if(execArgc >= MAXARG - 2)
+      {
+        fprintf(2, "find: too many argument after -exec, max are %d\n", MAXARG - 2);
+        exit(1);
+      }
+      execArgv[execArgc++] = argv[i];
+    }
+    find(argv[1], argv[2]);
+    exit(0);
+  }
+  else
+  {
+    fprintf(2, "find: invalid argument. usage: find [path] target [-exec] [file]\n");
+    exit(1);
+  }
+
 
   fprintf(2, "find: something wrong\n");
   exit(1);
